@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Voice Patient Intake Agent</title>
+<style>
+  :root { --accent:#2E74B5; --ok:#1a7f37; --warn:#b35900; --bg:#f7f8fa; }
+  * { box-sizing: border-box; }
+  body { font-family: system-ui, "Segoe UI", Arial, sans-serif; margin:0; background:var(--bg); color:#1a1a2e; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 22px; margin: 0 0 4px; }
+  .sub { color:#666; font-size: 14px; margin-bottom: 22px; }
+  .card { background:#fff; border:1px solid #e3e6ea; border-radius:10px; padding:18px; margin-bottom:16px; }
+  textarea { width:100%; min-height:90px; font:inherit; padding:10px; border:1px solid #ccd2d9; border-radius:8px; resize:vertical; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; margin-top:12px; }
+  button { font:inherit; border:0; border-radius:8px; padding:10px 16px; cursor:pointer; }
+  .mic { background:var(--accent); color:#fff; }
+  .mic.recording { background:#c0392b; }
+  .run { background:#11321f; color:#fff; }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .status { font-size:13px; color:#666; margin-top:8px; min-height:18px; }
+  .outcome { font-weight:600; padding:10px 12px; border-radius:8px; margin-bottom:10px; }
+  .outcome.booked { background:#e7f4ea; color:var(--ok); }
+  .outcome.escalated { background:#fdf0e3; color:var(--warn); }
+  .trace { font-size:13px; }
+  .step { padding:8px 10px; border-left:3px solid var(--accent); background:#f3f6fb; border-radius:4px; margin:6px 0; }
+  .tool { font-family:ui-monospace, Menlo, Consolas, monospace; font-size:12px; }
+  pre { background:#0f1720; color:#d7e0ea; padding:10px; border-radius:8px; overflow:auto; font-size:12px; }
+  .hint { font-size:12px; color:#888; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>🎙️ Voice Patient Intake Agent</h1>
+  <div class="sub">Speak or type a patient request. An autonomous agent parses it, checks eligibility, and books an appointment — or escalates to a human.</div>
+
+  <div class="card">
+    <textarea id="message" placeholder="e.g. Hi, this is Maria Gomez, DOB 1989-04-12. I have a rash and want to see a dermatologist. Insurance is Aetna, member ID A2391847. Text me at 201-555-0148."></textarea>
+    <div class="row">
+      <button id="mic" class="mic">🎤 Speak</button>
+      <button id="run" class="run">Run intake →</button>
+    </div>
+    <div id="status" class="status"></div>
+    <div class="hint">Voice uses your browser's built-in speech recognition (Chrome/Edge). No audio leaves your machine until you run intake.</div>
+  </div>
+
+  <div id="result" class="card" style="display:none;">
+    <div id="outcome" class="outcome"></div>
+    <div id="summary" style="margin-bottom:12px;"></div>
+    <div class="trace" id="trace"></div>
+    <details style="margin-top:12px;"><summary class="hint">Parsed request (JSON)</summary><pre id="parsed"></pre></details>
+  </div>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+// --- Voice capture via the browser Web Speech API -------------------------
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognizer = null, recording = false;
+
+if (SR) {
+  recognizer = new SR();
+  recognizer.continuous = true;
+  recognizer.interimResults = true;
+  recognizer.lang = "en-US";
+  let base = "";
+  recognizer.onresult = (e) => {
+    let interim = "";
+    for (let i = e.resultIndex; i < e.results.length; i++) {
+      const txt = e.results[i][0].transcript;
+      if (e.results[i].isFinal) base += txt + " "; else interim += txt;
+    }
+    $("message").value = (base + interim).trim();
+  };
+  recognizer.onend = () => { recording = false; $("mic").classList.remove("recording"); $("mic").textContent = "🎤 Speak"; };
+} else {
+  $("mic").disabled = true;
+  $("mic").textContent = "🎤 Voice not supported";
+}
+
+$("mic").onclick = () => {
+  if (!recognizer) return;
+  if (recording) { recognizer.stop(); return; }
+  recording = true;
+  $("mic").classList.add("recording");
+  $("mic").textContent = "● Stop";
+  $("status").textContent = "Listening…";
+  recognizer.start();
+};
+
+// --- Run the agent --------------------------------------------------------
+$("run").onclick = async () => {
+  const message = $("message").value.trim();
+  if (!message) { $("status").textContent = "Enter or speak a message first."; return; }
+  $("run").disabled = true;
+  $("status").textContent = "Agent working…";
+  try {
+    const resp = await fetch("/intake", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ message }),
+    });
+    if (!resp.ok) throw new Error("HTTP " + resp.status);
+    const data = await resp.json();
+    render(data);
+    $("status").textContent = "";
+  } catch (err) {
+    $("status").textContent = "Error: " + err.message + " (is the agent API running, and ANTHROPIC_API_KEY set?)";
+  } finally {
+    $("run").disabled = false;
+  }
+};
+
+function render(data) {
+  $("result").style.display = "block";
+  const out = $("outcome");
+  if (data.escalated) { out.className = "outcome escalated"; out.textContent = "🙋 Escalated to a human"; }
+  else if (data.booking) { out.className = "outcome booked"; out.textContent = "✅ Booked — confirmation " + data.booking.confirmation_id; }
+  else { out.className = "outcome"; out.textContent = "Finished without a booking"; }
+
+  $("summary").textContent = data.summary || "";
+  $("parsed").textContent = JSON.stringify(data.request, null, 2);
+
+  const trace = $("trace"); trace.innerHTML = "";
+  (data.trace || []).forEach((ev) => {
+    const d = document.createElement("div");
+    d.className = "step";
+    if (ev.type === "guardrail") d.textContent = "🛡️ Guardrail → " + (ev.escalate ? "escalate" : "proceed") + (ev.reason ? ": " + ev.reason : "");
+    else if (ev.type === "assistant_text") d.textContent = "💬 " + ev.text;
+    else if (ev.type === "tool_call") { d.className += " tool"; d.textContent = "🔧 " + ev.name + " → " + JSON.stringify(ev.result); }
+    trace.appendChild(d);
+  });
+}
+</script>
+</body>
+</html>

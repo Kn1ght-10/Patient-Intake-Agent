@@ -1,0 +1,29 @@
+services:
+  api:
+    build: .
+    command: python run_api.py
+    ports:
+      - "8000:8000"
+
+  # Voice-first web front-end + agent HTTP API (the headline demo).
+  voice:
+    build: .
+    command: python run_agent_api.py
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - MOCK_API_BASE_URL=http://api:8000
+    ports:
+      - "8500:8500"
+    depends_on:
+      - api
+
+  ui:
+    build: .
+    command: streamlit run app/streamlit_app.py --server.address 0.0.0.0 --server.port 8501
+    environment:
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+      - MOCK_API_BASE_URL=http://api:8000
+    ports:
+      - "8501:8501"
+    depends_on:
+      - api
